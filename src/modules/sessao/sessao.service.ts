@@ -305,10 +305,25 @@ export class SessaoService {
     const findItem = (idProduto: number, controle?: string | null) => {
       const norm = controle?.trim() || ' ';
       if (norm !== ' ') {
-        return itens.find((i) => i.idProduto === idProduto && i.controle === norm)
+        const normUp = norm.toUpperCase();
+        return itens.find((i) => i.idProduto === idProduto && (i.controle?.trim() || ' ').toUpperCase() === normUp)
           ?? itens.find((i) => i.idProduto === idProduto);
       }
       return itens.find((i) => i.idProduto === idProduto);
+    };
+
+    // Controle vinculado ao código da TGFBAR (AD_CONTROLE); ' ' = código só do produto
+    const controleBar = (bar: CodigoCached) => bar.controle?.trim() || ' ';
+
+    // Resultado a partir de um código da TGFBAR, levando o controle quando houver
+    const resultadoBar = (bar: CodigoCached, codvol: string | null, fatorConv: number | null, divideMult: string | null) => {
+      const ctrl = controleBar(bar);
+      const item = findItem(bar.idProduto, ctrl);
+      if (!item) return null;
+      // Mesma grafia do item do pedido quando o controle bate (sem diferenciar maiúsculas)
+      const ctrlItem = item.controle?.trim() || ' ';
+      const controle = ctrl !== ' ' && ctrlItem.toUpperCase() === ctrl.toUpperCase() ? item.controle : ctrl;
+      return buildResult(item, codvol, controle, fatorConv, divideMult);
     };
 
     const findCodigo = (origem: string, extra?: (c: CodigoCached) => boolean) =>
@@ -341,8 +356,8 @@ export class SessaoService {
 
       const bar = findCodigo('BAR');
       if (bar) {
-        const item = findItem(bar.idProduto);
-        if (item) return buildResult(item, null, ' ', null, null);
+        const r = resultadoBar(bar, null, null, null);
+        if (r) return r;
       }
       return null;
     }
@@ -356,10 +371,10 @@ export class SessaoService {
       }
       const bar = findCodigo('BAR', (c) => !!c.unidade);
       if (bar) {
-        const item = findItem(bar.idProduto);
+        const item = findItem(bar.idProduto, controleBar(bar));
         if (item && bar.unidade !== item.unidade) {
           const fator = voaFatorPara(bar.idProduto, bar.unidade);
-          return buildResult(item, bar.unidade, ' ', fator?.quantidade ?? null, fator?.divideMult ?? null);
+          return buildResult(item, bar.unidade, controleBar(bar), fator?.quantidade ?? null, fator?.divideMult ?? null);
         }
       }
       return null;
@@ -371,6 +386,13 @@ export class SessaoService {
       if (est) {
         const item = findItem(est.idProduto, controleEst(est));
         if (item) return buildResult(item, null, controleEst(est), null, null);
+      }
+      // EAN de fornecedor cadastrado na TGFBAR com controle (AD_CONTROLE)
+      const barControleE = findCodigo('BAR', (c) => controleBar(c) !== ' ');
+      if (barControleE) {
+        const fatorE = barControleE.unidade ? voaFatorPara(barControleE.idProduto, barControleE.unidade) : null;
+        const r = resultadoBar(barControleE, barControleE.unidade, fatorE?.quantidade ?? null, fatorE?.divideMult ?? null);
+        if (r) return r;
       }
       const byControleE = itens.find(
         (i) => i.controle && i.controle.trim() !== ' ' && i.controle.trim() === codigoBarra.trim(),
@@ -394,17 +416,15 @@ export class SessaoService {
 
     const barComUnit = findCodigo('BAR', (c) => !!c.unidade);
     if (barComUnit) {
-      const item = findItem(barComUnit.idProduto);
-      if (item) {
-        const fator = voaFatorPara(barComUnit.idProduto, barComUnit.unidade);
-        return buildResult(item, barComUnit.unidade, ' ', fator?.quantidade ?? null, fator?.divideMult ?? null);
-      }
+      const fator = voaFatorPara(barComUnit.idProduto, barComUnit.unidade);
+      const r = resultadoBar(barComUnit, barComUnit.unidade, fator?.quantidade ?? null, fator?.divideMult ?? null);
+      if (r) return r;
     }
 
     const barSemUnit = findCodigo('BAR', (c) => !c.unidade);
     if (barSemUnit) {
-      const item = findItem(barSemUnit.idProduto);
-      if (item) return buildResult(item, null, ' ', null, null);
+      const r = resultadoBar(barSemUnit, null, null, null);
+      if (r) return r;
     }
 
     const itemByRef = itens.find(

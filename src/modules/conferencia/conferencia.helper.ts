@@ -187,13 +187,9 @@ export class ConferenciaHelper {
       fieldset: 'CODPROD,CODVOL,CONTROLE,DIVIDEMULTIPLICA,QUANTIDADE,CODBARRA',
       criteria: { expression: produtosSubquery, parameters: produtosParam },
     });
-    const barPromise = cacheDisponivel
-      ? Promise.resolve(null)
-      : this.loadRecords.loadRecords({
-          rootEntity: 'CodigoBarras',
-          fieldset: 'CODPROD,CODVOL,CODBARRA',
-          criteria: { expression: produtosSubquery, parameters: produtosParam },
-        });
+    // TGFBAR sempre direto do Sankhya: códigos EAN por controle (AD_CONTROLE) são
+    // cadastrados no dia a dia e precisam valer na hora, sem esperar a sincronização.
+    const barPromise = this.carregarCodigosBar(produtosSubquery, produtosParam);
     const estPromise = this.dbExplorer.executeQuery(
       `SELECT DISTINCT CODPROD, CONTROLE, CODBARRA FROM TGFEST WHERE CODPROD IN (SELECT CODPROD FROM TGFITE WHERE NUNOTA = ${nunota}) AND CODBARRA IS NOT NULL`,
     ).catch(() => [] as Record<string, any>[]);
@@ -324,10 +320,13 @@ export class ConferenciaHelper {
     };
     const codigos: Codigo[] = [];
 
+    // BAR (com controle) sempre do Sankhya
+    codigos.push(...barRaw);
+
     if (cacheDisponivel) {
-      // BAR + VOA do cache local
+      // VOA do cache local
       const codigosCache = await this.prisma.codigoBarrasCache.findMany({
-        where: { idProduto: { in: codprods }, origem: { in: ['BAR', 'VOA'] } },
+        where: { idProduto: { in: codprods }, origem: 'VOA' },
       });
       for (const c of codigosCache) {
         codigos.push({
@@ -337,12 +336,7 @@ export class ConferenciaHelper {
         });
       }
     } else {
-      // Fallback: BAR + VOA do Sankhya
-      const barRows = this.loadRecords.parseEntities(barRaw!);
-      for (const b of barRows) {
-        if (!b.CODBARRA) continue;
-        codigos.push({ CODPROD: b.CODPROD, CODBARRA: b.CODBARRA, CODVOL: b.CODVOL || null, CONTROLE: ' ', QUANTIDADE: null, DIVIDEMULTIPLICA: null, ORIGEM: 'BAR' });
-      }
+      // Fallback: VOA do Sankhya
       for (const v of voaRows) {
         if (!v.CODBARRA) continue;
         codigos.push({
@@ -420,11 +414,7 @@ export class ConferenciaHelper {
         fieldset: 'CODPROD,CODVOL,CONTROLE,DIVIDEMULTIPLICA,QUANTIDADE,CODBARRA',
         criteria: { expression: produtosSubquery, parameters: produtosParam },
       }),
-      this.loadRecords.loadRecords({
-        rootEntity: 'CodigoBarras',
-        fieldset: 'CODPROD,CODVOL,CODBARRA',
-        criteria: { expression: produtosSubquery, parameters: produtosParam },
-      }),
+      this.carregarCodigosBar(produtosSubquery, produtosParam),
       incluiEst
         ? this.dbExplorer.executeQuery(
             `SELECT DISTINCT CODPROD, CONTROLE, CODBARRA FROM TGFEST WHERE CODPROD IN (SELECT CODPROD FROM TGFITE WHERE NUNOTA = ${nunota}) AND CODBARRA IS NOT NULL`,
@@ -433,18 +423,12 @@ export class ConferenciaHelper {
     ]);
 
     const voaRows = this.loadRecords.parseEntities(voaRaw);
-    const barRows = this.loadRecords.parseEntities(barRaw);
 
     type Codigo = {
       CODPROD: any; CODBARRA: any; CODVOL: any;
       CONTROLE: string; QUANTIDADE: number | null; DIVIDEMULTIPLICA: any; ORIGEM: string;
     };
-    const codigos: Codigo[] = [];
-
-    for (const b of barRows) {
-      if (!b.CODBARRA) continue;
-      codigos.push({ CODPROD: b.CODPROD, CODBARRA: b.CODBARRA, CODVOL: b.CODVOL || null, CONTROLE: ' ', QUANTIDADE: null, DIVIDEMULTIPLICA: null, ORIGEM: 'BAR' });
-    }
+    const codigos: Codigo[] = [...barRaw];
 
     for (const v of voaRows) {
       if (!v.CODBARRA) continue;
@@ -466,6 +450,36 @@ export class ConferenciaHelper {
     }
 
     return codigos;
+  }
+
+  // ─── TGFBAR com controle (AD_CONTROLE) ─────────────────────────────────────
+  // Um produto+controle pode ter N códigos (EAN de fornecedor), uma linha por código.
+  // Se o campo AD_CONTROLE não existir no dicionário, o LoadRecords o remove sozinho
+  // e retenta (CORE_E04064): os códigos voltam sem controle, como antes.
+  private async carregarCodigosBar(
+    expression: string,
+    parameters: Array<{ value: any; type: 'I' }>,
+  ): Promise<Array<{
+    CODPROD: any; CODBARRA: any; CODVOL: any;
+    CONTROLE: string; QUANTIDADE: number | null; DIVIDEMULTIPLICA: any; ORIGEM: string;
+  }>> {
+    const rows = await this.fetchAllPages({
+      rootEntity: 'CodigoBarras',
+      fieldset: 'CODPROD,CODVOL,CODBARRA,AD_CONTROLE',
+      criteria: { expression, parameters },
+    });
+
+    return rows
+      .filter((b) => b.CODBARRA && String(b.CODBARRA).trim())
+      .map((b) => ({
+        CODPROD: b.CODPROD,
+        CODBARRA: String(b.CODBARRA).trim(),
+        CODVOL: b.CODVOL || null,
+        CONTROLE: String(b.AD_CONTROLE ?? ' ').trim() || ' ',
+        QUANTIDADE: null,
+        DIVIDEMULTIPLICA: null,
+        ORIGEM: 'BAR',
+      }));
   }
 
   private async fetchAllPages(params: LoadRecordsParams): Promise<Record<string, any>[]> {
